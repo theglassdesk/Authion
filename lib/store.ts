@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { Page, KanbanData, GridData, AISettings } from './types';
+import { Page, KanbanData, GridData, AISettings, WorkspaceBackup } from './types';
 import { v4 as uuidv4 } from 'uuid';
 import { ensureHtmlContent } from './utils';
 
@@ -48,6 +48,10 @@ interface AppState {
   toggleTheme: () => void;
   setTheme: (theme: 'light' | 'dark') => void;
   importSharedPage: (page: Page) => void;
+  importWorkspace: (
+    backup: Pick<WorkspaceBackup, 'pages' | 'expandedIds' | 'activePageId'>,
+    mode: 'replace' | 'merge'
+  ) => void;
   setAiSettings: (settings: Partial<AISettings>) => void;
 }
 
@@ -338,6 +342,78 @@ export const useAppStore = create<AppState>()(
         return {
           pages: { ...state.pages, [newId]: newPage },
           activePageId: newId
+        };
+      }),
+
+      importWorkspace: (backup, mode) => set((state) => {
+        if (mode === 'replace') {
+          const validActiveId =
+            backup.activePageId &&
+            backup.pages[backup.activePageId] &&
+            backup.pages[backup.activePageId].type !== 'folder'
+              ? backup.activePageId
+              : Object.values(backup.pages).find((p) => p.type !== 'folder')?.id ?? null;
+
+          return {
+            pages: { ...backup.pages },
+            expandedIds: { ...backup.expandedIds },
+            activePageId: validActiveId,
+          };
+        }
+
+        // Merge mode: remap IDs to avoid collisions while preserving hierarchy and order
+        const idMap: Record<string, string> = {};
+        Object.keys(backup.pages).forEach((oldId) => {
+          idMap[oldId] = state.pages[oldId] ? uuidv4() : oldId;
+        });
+
+        const existingRoots = sortSiblingPages(
+          Object.values(state.pages).filter((p) => !p.parentId)
+        );
+        let nextRootOrder =
+          existingRoots.length > 0
+            ? Math.max(...existingRoots.map((p, idx) => p.order ?? idx)) + 1
+            : 0;
+
+        const mergedPages: Record<string, Page> = { ...state.pages };
+        const importedRoots = sortSiblingPages(
+          Object.values(backup.pages).filter((p) => !p.parentId)
+        );
+        const importedRootOrderMap: Record<string, number> = {};
+        importedRoots.forEach((p) => {
+          importedRootOrderMap[p.id] = nextRootOrder++;
+        });
+
+        Object.values(backup.pages).forEach((page) => {
+          const newId = idMap[page.id];
+          const newParentId = page.parentId ? idMap[page.parentId] ?? null : null;
+          mergedPages[newId] = {
+            ...page,
+            id: newId,
+            parentId: newParentId,
+            order: newParentId === null ? importedRootOrderMap[page.id] : page.order,
+          };
+        });
+
+        const mergedExpanded: Record<string, boolean> = { ...state.expandedIds };
+        Object.entries(backup.expandedIds).forEach(([oldId, isExp]) => {
+          const mappedId = idMap[oldId];
+          if (mappedId) {
+            mergedExpanded[mappedId] = isExp;
+          }
+        });
+
+        const nextActivePageId =
+          state.activePageId && mergedPages[state.activePageId]
+            ? state.activePageId
+            : backup.activePageId && idMap[backup.activePageId]
+            ? idMap[backup.activePageId]
+            : Object.values(mergedPages).find((p) => p.type !== 'folder')?.id ?? null;
+
+        return {
+          pages: mergedPages,
+          expandedIds: mergedExpanded,
+          activePageId: nextActivePageId,
         };
       }),
 

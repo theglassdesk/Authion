@@ -61,3 +61,12 @@ export interface AISettings {
   localEndpoint: string;
 }
 
+export interface WorkspaceBackup {
+  app: 'authion';
+  version: 1;
+  exportedAt: string;
+  pages: Record<string, Page>;
+  expandedIds: Record<string, boolean>;
+  activePageId: string | null;
+}
+

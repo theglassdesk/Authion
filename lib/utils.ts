@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
+import type { Page, ViewType, WorkspaceBackup } from "./types"
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -265,6 +266,114 @@ export function downloadMarkdownFile(title: string, content: string) {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+const VALID_VIEW_TYPES: ViewType[] = ['document', 'kanban', 'grid', 'folder'];
+
+/**
+ * Downloads the full Authion workspace (projects, pages, boards, databases) as a JSON backup file.
+ */
+export function downloadWorkspaceBackup(backup: WorkspaceBackup) {
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  const json = JSON.stringify(backup, null, 2);
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `authion-workspace-${dateStamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * Parses and validates an Authion workspace backup JSON string.
+ */
+export function parseWorkspaceBackup(rawText: string): WorkspaceBackup {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('This file is not valid JSON.');
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Backup file format is invalid.');
+  }
+
+  const root = parsed as Record<string, unknown>;
+  // Support both Authion backup format and raw Zustand persist state dump
+  const source =
+    root.state && typeof root.state === 'object'
+      ? (root.state as Record<string, unknown>)
+      : root;
+
+  if (!source.pages || typeof source.pages !== 'object' || Array.isArray(source.pages)) {
+    throw new Error('No pages found in this backup file.');
+  }
+
+  const rawPages = source.pages as Record<string, unknown>;
+  const normalizedPages: Record<string, Page> = {};
+
+  for (const [key, value] of Object.entries(rawPages)) {
+    if (!value || typeof value !== 'object') continue;
+    const candidate = value as Record<string, unknown>;
+    const id = typeof candidate.id === 'string' && candidate.id ? candidate.id : key;
+    const type = candidate.type as ViewType;
+    if (!VALID_VIEW_TYPES.includes(type)) continue;
+
+    const now = Date.now();
+    const rawContent = typeof candidate.content === 'string' ? candidate.content : '';
+    normalizedPages[id] = {
+      id,
+      title: typeof candidate.title === 'string' ? candidate.title : 'Untitled',
+      icon: typeof candidate.icon === 'string' ? candidate.icon : undefined,
+      type,
+      parentId: typeof candidate.parentId === 'string' ? candidate.parentId : null,
+      order: typeof candidate.order === 'number' ? candidate.order : undefined,
+      content: type === 'document' && rawContent ? ensureHtmlContent(rawContent) : rawContent,
+      createdAt: typeof candidate.createdAt === 'number' ? candidate.createdAt : now,
+      updatedAt: typeof candidate.updatedAt === 'number' ? candidate.updatedAt : now,
+    };
+  }
+
+  if (Object.keys(normalizedPages).length === 0) {
+    throw new Error('Backup file contains no valid Authion projects or pages.');
+  }
+
+  // Clean up any dangling parentIds that don't exist in the backup
+  for (const page of Object.values(normalizedPages)) {
+    if (page.parentId && !normalizedPages[page.parentId]) {
+      page.parentId = null;
+    }
+  }
+
+  const rawExpanded =
+    source.expandedIds && typeof source.expandedIds === 'object' && !Array.isArray(source.expandedIds)
+      ? (source.expandedIds as Record<string, unknown>)
+      : {};
+  const expandedIds: Record<string, boolean> = {};
+  for (const [id, val] of Object.entries(rawExpanded)) {
+    if (normalizedPages[id] && typeof val === 'boolean') {
+      expandedIds[id] = val;
+    }
+  }
+
+  const rawActiveId = typeof source.activePageId === 'string' ? source.activePageId : null;
+  const activePageId =
+    rawActiveId && normalizedPages[rawActiveId] && normalizedPages[rawActiveId].type !== 'folder'
+      ? rawActiveId
+      : Object.values(normalizedPages).find((p) => p.type !== 'folder')?.id ?? null;
+
+  return {
+    app: 'authion',
+    version: 1,
+    exportedAt: typeof root.exportedAt === 'string' ? root.exportedAt : new Date().toISOString(),
+    pages: normalizedPages,
+    expandedIds,
+    activePageId,
+  };
 }
 
 
