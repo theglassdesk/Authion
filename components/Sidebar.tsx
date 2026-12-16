@@ -1,106 +1,512 @@
 "use client";
 
-import React, { useState } from 'react';
-import { useAppStore } from '@/lib/store';
+import React, { useState, useRef, useEffect } from 'react';
+import { useAppStore, isDescendant, sortSiblingPages } from '@/lib/store';
 import { 
   FileText, 
-  Library,
   KanbanSquare,
   Plus,
   ChevronRight,
   ChevronDown,
   Trash2,
   TableProperties,
-  LayoutTemplate
+  LayoutTemplate,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Pencil,
+  GripVertical
 } from 'lucide-react';
 import { Page, ViewType } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { TemplatesModal } from './modals/TemplatesModal';
 
+type DropTarget =
+  | { targetId: string; position: 'before' | 'inside' | 'after' }
+  | { targetId: 'ROOT'; position: 'root' }
+  | null;
+
 export function Sidebar() {
-  const { pages, activePageId, setActivePage, createPage, deletePage } = useAppStore();
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const {
+    pages,
+    activePageId,
+    expandedIds,
+    setActivePage,
+    createPage,
+    updatePage,
+    deletePage,
+    movePage,
+    toggleExpanded,
+    setExpanded,
+  } = useAppStore();
+
   const [showTemplates, setShowTemplates] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [addMenuPageId, setAddMenuPageId] = useState<string | null>(null);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget>(null);
 
-  const rootPages = Object.values(pages).filter(p => !p.parentId);
+  const hoverExpandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverTargetIdRef = useRef<string | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const toggleExpand = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
+  useEffect(() => {
+    if (editingId && renameInputRef.current) {
+      renameInputRef.current.focus();
+      renameInputRef.current.select();
+    }
+  }, [editingId]);
+
+  useEffect(() => {
+    if (!addMenuPageId) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
+        setAddMenuPageId(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAddMenuPageId(null);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [addMenuPageId]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverExpandTimerRef.current) {
+        clearTimeout(hoverExpandTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearHoverExpandTimer = () => {
+    if (hoverExpandTimerRef.current) {
+      clearTimeout(hoverExpandTimerRef.current);
+      hoverExpandTimerRef.current = null;
+    }
+    hoverTargetIdRef.current = null;
   };
 
-  const currentIcon = (type: ViewType) => {
+  const rootPages = sortSiblingPages(
+    Object.values(pages).filter((p) => !p.parentId)
+  );
+
+  const handleToggleExpand = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    toggleExpanded(id);
+  };
+
+  const currentIcon = (type: ViewType, isExpanded: boolean) => {
+    if (type === 'folder') {
+      return isExpanded ? (
+        <FolderOpen className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
+      ) : (
+        <Folder className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
+      );
+    }
     if (type === 'document') return <FileText className="w-4 h-4" />;
     if (type === 'kanban') return <KanbanSquare className="w-4 h-4" />;
     if (type === 'grid') return <TableProperties className="w-4 h-4" />;
     return <FileText className="w-4 h-4" />;
   };
 
-  const handleCreatePage = (type: ViewType) => {
-    const defaultTitles = {
-      'document': 'Untitled Document',
-      'kanban': 'New Board',
-      'grid': 'New Database'
+  const handleCreatePage = (type: ViewType, parentId: string | null = null) => {
+    const defaultTitles: Record<ViewType, string> = {
+      folder: 'New Project',
+      document: 'Untitled Document',
+      kanban: 'New Board',
+      grid: 'New Database',
     };
-    createPage(defaultTitles[type], type);
+    const newId = createPage(defaultTitles[type], type, parentId);
+    setAddMenuPageId(null);
+    if (type === 'folder') {
+      setEditingId(newId);
+      setEditingTitle(defaultTitles.folder);
+    }
+  };
+
+  const startRename = (page: Page, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setAddMenuPageId(null);
+    setEditingId(page.id);
+    setEditingTitle(page.title);
+  };
+
+  const commitRename = () => {
+    if (!editingId) return;
+    const trimmed = editingTitle.trim();
+    if (trimmed) {
+      updatePage(editingId, { title: trimmed });
+    }
+    setEditingId(null);
+    setEditingTitle('');
+  };
+
+  const cancelRename = () => {
+    setEditingId(null);
+    setEditingTitle('');
+  };
+
+  const canDropOnTarget = (sourceId: string | null, targetId: string): boolean => {
+    if (!sourceId || sourceId === targetId) return false;
+    if (isDescendant(pages, sourceId, targetId)) return false;
+    return true;
+  };
+
+  const handleDragStart = (pageId: string, e: React.DragEvent) => {
+    setAddMenuPageId(null);
+    setDraggedId(pageId);
+    e.dataTransfer.setData('text/plain', pageId);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleDragEnd = () => {
+    clearHoverExpandTimer();
+    setDraggedId(null);
+    setDropTarget(null);
+  };
+
+  const handleRowDragOver = (
+    page: Page,
+    isExpanded: boolean,
+    hasChildren: boolean,
+    e: React.DragEvent
+  ) => {
+    if (!canDropOnTarget(draggedId, page.id)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const offsetY = e.clientY - rect.top;
+    const ratio = rect.height > 0 ? offsetY / rect.height : 0.5;
+
+    let position: 'before' | 'inside' | 'after';
+    if (ratio < 0.25) {
+      position = 'before';
+    } else if (ratio > 0.75 && !(page.type === 'folder' && isExpanded && hasChildren)) {
+      position = 'after';
+    } else {
+      position = 'inside';
+    }
+
+    setDropTarget((prev) => {
+      if (prev && prev.targetId === page.id && prev.position === position) {
+        return prev;
+      }
+      return { targetId: page.id, position };
+    });
+
+    if (position === 'inside' && !isExpanded) {
+      if (hoverTargetIdRef.current !== page.id) {
+        clearHoverExpandTimer();
+        hoverTargetIdRef.current = page.id;
+        hoverExpandTimerRef.current = setTimeout(() => {
+          setExpanded(page.id, true);
+          hoverTargetIdRef.current = null;
+        }, 450);
+      }
+    } else {
+      clearHoverExpandTimer();
+    }
+  };
+
+  const handleRowDrop = (page: Page, e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    clearHoverExpandTimer();
+
+    const sourceId = draggedId || e.dataTransfer.getData('text/plain');
+    if (!canDropOnTarget(sourceId, page.id)) {
+      setDraggedId(null);
+      setDropTarget(null);
+      return;
+    }
+
+    const position =
+      dropTarget && dropTarget.targetId === page.id && dropTarget.position !== 'root'
+        ? dropTarget.position
+        : 'inside';
+
+    if (position === 'inside') {
+      movePage(sourceId, page.id);
+    } else {
+      const targetParentId = page.parentId ?? null;
+      const siblingsWithoutSource = sortSiblingPages(
+        Object.values(pages).filter(
+          (p) => (p.parentId ?? null) === targetParentId && p.id !== sourceId
+        )
+      );
+      const targetIdx = siblingsWithoutSource.findIndex((p) => p.id === page.id);
+      const insertIdx =
+        targetIdx === -1
+          ? siblingsWithoutSource.length
+          : position === 'before'
+          ? targetIdx
+          : targetIdx + 1;
+      movePage(sourceId, targetParentId, insertIdx);
+    }
+
+    setDraggedId(null);
+    setDropTarget(null);
+  };
+
+  const handleEmptyFolderDragOver = (folderId: string, e: React.DragEvent) => {
+    if (!canDropOnTarget(draggedId, folderId)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    setDropTarget((prev) =>
+      prev && prev.targetId === folderId && prev.position === 'inside'
+        ? prev
+        : { targetId: folderId, position: 'inside' }
+    );
+  };
+
+  const handleEmptyFolderDrop = (folderId: string, e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    clearHoverExpandTimer();
+    const sourceId = draggedId || e.dataTransfer.getData('text/plain');
+    if (canDropOnTarget(sourceId, folderId)) {
+      movePage(sourceId, folderId);
+    }
+    setDraggedId(null);
+    setDropTarget(null);
+  };
+
+  const handleRootDragOver = (e: React.DragEvent) => {
+    if (!draggedId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    clearHoverExpandTimer();
+    setDropTarget((prev) =>
+      prev && prev.targetId === 'ROOT' ? prev : { targetId: 'ROOT', position: 'root' }
+    );
+  };
+
+  const handleRootDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    clearHoverExpandTimer();
+    const sourceId = draggedId || e.dataTransfer.getData('text/plain');
+    if (sourceId && pages[sourceId]) {
+      movePage(sourceId, null);
+    }
+    setDraggedId(null);
+    setDropTarget(null);
   };
 
   const renderPageTree = (page: Page, level = 0) => {
-    const children = Object.values(pages).filter(p => p.parentId === page.id);
+    const children = sortSiblingPages(
+      Object.values(pages).filter((p) => p.parentId === page.id)
+    );
+    const isFolder = page.type === 'folder';
     const hasChildren = children.length > 0;
-    const isExpanded = expanded[page.id];
-    const isActive = activePageId === page.id;
+    const isExpanded = !!expandedIds[page.id];
+    const isActive = !isFolder && activePageId === page.id;
+    const isEditing = editingId === page.id;
+    const isDragging = draggedId === page.id;
+    const isDropBefore = dropTarget?.targetId === page.id && dropTarget.position === 'before';
+    const isDropInside = dropTarget?.targetId === page.id && dropTarget.position === 'inside';
+    const isDropAfter = dropTarget?.targetId === page.id && dropTarget.position === 'after';
+    const showChevron = isFolder || hasChildren;
 
     return (
-      <div key={page.id} className="w-full">
-        <div 
-          onClick={() => setActivePage(page.id)}
-          style={{ paddingLeft: `${ level * 12 + 12 }px` }}
+      <div key={page.id} className="w-full relative">
+        {isDropBefore && (
+          <div
+            style={{ left: `${level * 12 + 12}px` }}
+            className="absolute right-2 -top-0.5 h-0.5 bg-indigo-500 rounded-full z-20 pointer-events-none"
+          >
+            <div className="w-1.5 h-1.5 rounded-full bg-indigo-500 -mt-0.5 -ml-0.5" />
+          </div>
+        )}
+
+        <div
+          draggable={!isEditing}
+          onDragStart={(e) => handleDragStart(page.id, e)}
+          onDragEnd={handleDragEnd}
+          onDragOver={(e) => handleRowDragOver(page, isExpanded, hasChildren, e)}
+          onDrop={(e) => handleRowDrop(page, e)}
+          onClick={() => {
+            if (isEditing) return;
+            if (isFolder) {
+              toggleExpanded(page.id);
+            } else {
+              setActivePage(page.id);
+            }
+          }}
+          onDoubleClick={(e) => {
+            if (isFolder) startRename(page, e);
+          }}
+          style={{ paddingLeft: `${level * 12 + 6}px` }}
           className={cn(
-            "group flex items-center justify-between py-2 pr-3 cursor-pointer text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors mb-0.5",
-            isActive ? "bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-l-2 border-indigo-600" : "text-slate-600 dark:text-slate-400 border-l-2 border-transparent"
+            "group flex items-center justify-between py-1.5 pr-2 cursor-pointer text-sm rounded-md transition-colors mb-0.5 select-none",
+            isFolder ? "font-semibold text-slate-700 dark:text-slate-200" : "font-medium",
+            isActive
+              ? "bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border-l-2 border-indigo-600 rounded-l-none"
+              : "text-slate-600 dark:text-slate-400 border-l-2 border-transparent hover:bg-slate-50 dark:hover:bg-slate-800/70",
+            isDragging && "opacity-40",
+            isDropInside && "bg-indigo-50 dark:bg-indigo-900/40 ring-1 ring-inset ring-indigo-500"
           )}
         >
-          <div className="flex items-center space-x-2 overflow-hidden pl-2">
-            <button 
-              onClick={(e) => toggleExpand(page.id, e)}
-              className={cn("p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700", hasChildren ? "opacity-100" : "opacity-0")}
-              disabled={!hasChildren}
+          <div className="flex items-center space-x-1.5 overflow-hidden flex-1 min-w-0">
+            <GripVertical className="w-3 h-3 shrink-0 text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing transition-opacity" />
+            <button
+              type="button"
+              onClick={(e) => handleToggleExpand(page.id, e)}
+              className={cn(
+                "p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 shrink-0",
+                showChevron ? "opacity-100" : "opacity-0 pointer-events-none"
+              )}
+              disabled={!showChevron}
+              title={isExpanded ? "Collapse" : "Expand"}
             >
-              {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              {isExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
             </button>
-            <span className="shrink-0">{page.icon ? page.icon : currentIcon(page.type)}</span>
-            <span className="truncate">{page.title}</span>
+            <span className="shrink-0">
+              {page.icon ? page.icon : currentIcon(page.type, isExpanded)}
+            </span>
+
+            {isEditing ? (
+              <input
+                ref={renameInputRef}
+                type="text"
+                value={editingTitle}
+                onChange={(e) => setEditingTitle(e.target.value)}
+                onBlur={commitRename}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitRename();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    cancelRename();
+                  }
+                }}
+                onClick={(e) => e.stopPropagation()}
+                className="flex-1 min-w-0 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm px-1.5 py-0.5 rounded border border-indigo-500 focus:outline-none"
+              />
+            ) : (
+              <span className="truncate">{page.title}</span>
+            )}
           </div>
-          
-          <div className="hidden group-hover:flex items-center space-x-1 shrink-0">
-            <button 
-              onClick={(e) => {
-                e.stopPropagation();
-                createPage("Untitled", 'document', page.id);
-                setExpanded(prev => ({ ...prev, [page.id]: true }));
-              }}
-              className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-200 rounded"
-              title="Add child page"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-            <button 
-              onClick={(e) => {
-                e.stopPropagation();
-                deletePage(page.id);
-              }}
-              className="p-1 text-slate-400 hover:text-red-500 hover:bg-slate-200 rounded"
-              title="Delete page"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
+
+          {!isEditing && (
+            <div className="hidden group-hover:flex items-center space-x-0.5 shrink-0 ml-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAddMenuPageId((prev) => (prev === page.id ? null : page.id));
+                }}
+                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 rounded"
+                title={isFolder ? "Add item to project" : "Add subpage"}
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => startRename(page, e)}
+                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 rounded"
+                title={isFolder ? "Rename project" : "Rename page"}
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  deletePage(page.id);
+                }}
+                className="p-1 text-slate-400 hover:text-red-500 hover:bg-slate-200 dark:hover:bg-slate-700 rounded"
+                title={isFolder ? "Delete project (keeps pages)" : "Delete page"}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
-        
-        {isExpanded && children.length > 0 && (
+
+        {/* Quick-add child menu */}
+        {addMenuPageId === page.id && (
+          <div
+            ref={addMenuRef}
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-2 top-8 z-30 w-40 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg py-1 text-xs"
+          >
+            <button
+              type="button"
+              onClick={() => handleCreatePage('document', page.id)}
+              className="w-full flex items-center space-x-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+            >
+              <FileText className="w-3.5 h-3.5 text-slate-500" />
+              <span>New Document</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCreatePage('kanban', page.id)}
+              className="w-full flex items-center space-x-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+            >
+              <KanbanSquare className="w-3.5 h-3.5 text-slate-500" />
+              <span>New Board</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCreatePage('grid', page.id)}
+              className="w-full flex items-center space-x-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+            >
+              <TableProperties className="w-3.5 h-3.5 text-slate-500" />
+              <span>New Database</span>
+            </button>
+            <div className="my-1 border-t border-slate-100 dark:border-slate-700" />
+            <button
+              type="button"
+              onClick={() => handleCreatePage('folder', page.id)}
+              className="w-full flex items-center space-x-2 px-3 py-1.5 text-left text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>New Sub-project</span>
+            </button>
+          </div>
+        )}
+
+        {isDropAfter && (
+          <div
+            style={{ left: `${level * 12 + 12}px` }}
+            className="absolute right-2 -bottom-0.5 h-0.5 bg-indigo-500 rounded-full z-20 pointer-events-none"
+          >
+            <div className="w-1.5 h-1.5 rounded-full bg-indigo-500 -mt-0.5 -ml-0.5" />
+          </div>
+        )}
+
+        {isExpanded && hasChildren && (
           <div className="mt-0.5">
-            {children.map(child => renderPageTree(child, level + 1))}
+            {children.map((child) => renderPageTree(child, level + 1))}
+          </div>
+        )}
+
+        {isExpanded && isFolder && !hasChildren && (
+          <div
+            onDragOver={(e) => handleEmptyFolderDragOver(page.id, e)}
+            onDrop={(e) => handleEmptyFolderDrop(page.id, e)}
+            style={{ paddingLeft: `${(level + 1) * 12 + 24}px` }}
+            className={cn(
+              "py-1.5 pr-2 text-xs italic text-slate-400 dark:text-slate-500 rounded-md transition-colors",
+              isDropInside && "text-indigo-600 dark:text-indigo-400 bg-indigo-50/60 dark:bg-indigo-900/20"
+            )}
+          >
+            Empty — drag pages here
           </div>
         )}
       </div>
@@ -120,34 +526,86 @@ export function Sidebar() {
         </div>
       </div>
 
-      <div className="px-4 py-3 flex-1 overflow-y-auto">
-        <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Workspaces</h2>
-        
-        <div className="flex space-x-2 mb-4">
-          <button onClick={() => handleCreatePage('document')} className="flex-1 flex justify-center items-center py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700 shadow-sm" title="New Document">
+      <div className="px-3 py-3 flex-1 overflow-y-auto flex flex-col">
+        <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2 px-1">Workspaces</h2>
+
+        <div className="grid grid-cols-4 gap-1.5 mb-3">
+          <button
+            type="button"
+            onClick={() => handleCreatePage('folder')}
+            className="flex justify-center items-center py-1.5 text-xs font-medium text-indigo-600 bg-white border border-slate-200 rounded hover:bg-indigo-50 hover:border-indigo-200 dark:bg-slate-800 dark:border-slate-700 dark:text-indigo-400 dark:hover:bg-slate-700 shadow-sm cursor-pointer transition-colors"
+            title="New Project Folder"
+          >
+            <FolderPlus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCreatePage('document')}
+            className="flex justify-center items-center py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700 shadow-sm cursor-pointer transition-colors"
+            title="New Document"
+          >
             <FileText className="w-4 h-4" />
           </button>
-          <button onClick={() => handleCreatePage('kanban')} className="flex-1 flex justify-center items-center py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700 shadow-sm" title="New Kanban">
+          <button
+            type="button"
+            onClick={() => handleCreatePage('kanban')}
+            className="flex justify-center items-center py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700 shadow-sm cursor-pointer transition-colors"
+            title="New Kanban"
+          >
             <KanbanSquare className="w-4 h-4" />
           </button>
-          <button onClick={() => handleCreatePage('grid')} className="flex-1 flex justify-center items-center py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700 shadow-sm" title="New Database">
+          <button
+            type="button"
+            onClick={() => handleCreatePage('grid')}
+            className="flex justify-center items-center py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700 shadow-sm cursor-pointer transition-colors"
+            title="New Database"
+          >
             <TableProperties className="w-4 h-4" />
           </button>
         </div>
 
-        <button 
+        <button
+          type="button"
           onClick={() => setShowTemplates(true)}
-          className="w-full flex items-center justify-center space-x-2 py-2 mb-4 text-xs font-medium text-indigo-600 bg-indigo-50 border border-indigo-100 rounded-lg hover:bg-indigo-100 dark:bg-indigo-900/30 dark:border-indigo-800/50 dark:text-indigo-400 dark:hover:bg-indigo-900/50 transition-colors"
+          className="w-full flex items-center justify-center space-x-2 py-2 mb-3 text-xs font-medium text-indigo-600 bg-indigo-50 border border-indigo-100 rounded-lg hover:bg-indigo-100 dark:bg-indigo-900/30 dark:border-indigo-800/50 dark:text-indigo-400 dark:hover:bg-indigo-900/50 transition-colors cursor-pointer"
         >
           <LayoutTemplate className="w-4 h-4" />
           <span>Browse Templates</span>
         </button>
 
-        <div className="space-y-1">
-          {rootPages.map(page => renderPageTree(page))}
+        <div className="space-y-0.5">
+          {rootPages.map((page) => renderPageTree(page))}
+        </div>
+
+        {/* Root drop zone for moving nested pages back to top level */}
+        <div
+          onDragOver={handleRootDragOver}
+          onDrop={handleRootDrop}
+          onDragLeave={() => {
+            if (dropTarget?.targetId === 'ROOT') setDropTarget(null);
+          }}
+          className={cn(
+            "flex-1 min-h-[72px] mt-2 rounded-lg transition-all flex items-start justify-center pt-3",
+            draggedId && "border border-dashed border-slate-200 dark:border-slate-700",
+            dropTarget?.targetId === 'ROOT' &&
+              "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-900/30"
+          )}
+        >
+          {draggedId && (
+            <span
+              className={cn(
+                "text-[11px] font-medium pointer-events-none transition-colors",
+                dropTarget?.targetId === 'ROOT'
+                  ? "text-indigo-600 dark:text-indigo-400"
+                  : "text-slate-400 dark:text-slate-500"
+              )}
+            >
+              Drop here to move to root
+            </span>
+          )}
         </div>
       </div>
-      
+
       <div className="mt-auto p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs text-slate-500">
         <div className="flex items-center justify-between mb-2">
           <span>STORAGE: LOCAL</span>
@@ -158,7 +616,7 @@ export function Sidebar() {
       {showTemplates && (
         <TemplatesModal
           onClose={() => setShowTemplates(false)}
-          onTemplateApplied={(parentId) => setExpanded(prev => ({ ...prev, [parentId]: true }))}
+          onTemplateApplied={(parentId) => setExpanded(parentId, true)}
         />
       )}
     </div>

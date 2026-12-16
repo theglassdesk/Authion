@@ -1,4 +1,4 @@
-export type ViewType = 'document' | 'kanban' | 'grid';
+export type ViewType = 'document' | 'kanban' | 'grid' | 'folder';
 
 export interface Page {
   id: string;
@@ -6,7 +6,8 @@ export interface Page {
   icon?: string;
   type: ViewType;
   parentId: string | null;
-  content: string; // Document text, or stringified JSON for kanban/grid
+  order?: number;
+  content: string; // Document text, or stringified JSON for kanban/grid (empty for folder)
   createdAt: number;
   updatedAt: number;
 }

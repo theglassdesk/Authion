@@ -4,15 +4,45 @@ import { Page, KanbanData, GridData, AISettings } from './types';
 import { v4 as uuidv4 } from 'uuid';
 import { ensureHtmlContent } from './utils';
 
+export function isDescendant(
+  pages: Record<string, Page>,
+  ancestorId: string,
+  possibleDescendantId: string | null
+): boolean {
+  let currentId = possibleDescendantId;
+  const visited = new Set<string>();
+  while (currentId) {
+    if (currentId === ancestorId) return true;
+    if (visited.has(currentId)) break;
+    visited.add(currentId);
+    currentId = pages[currentId]?.parentId ?? null;
+  }
+  return false;
+}
+
+export function sortSiblingPages(pages: Page[]): Page[] {
+  return [...pages].sort((a, b) => {
+    const orderA = a.order ?? a.createdAt;
+    const orderB = b.order ?? b.createdAt;
+    if (orderA !== orderB) return orderA - orderB;
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 interface AppState {
   pages: Record<string, Page>;
   activePageId: string | null;
+  expandedIds: Record<string, boolean>;
   sidebarOpen: boolean;
   theme: 'light' | 'dark';
   aiSettings: AISettings;
   createPage: (title: string, type: Page['type'], parentId?: string | null) => string;
   updatePage: (id: string, updates: Partial<Page>) => void;
   deletePage: (id: string) => void;
+  movePage: (pageId: string, newParentId: string | null, targetIndex?: number) => void;
+  toggleExpanded: (id: string) => void;
+  setExpanded: (id: string, isExpanded: boolean) => void;
   setActivePage: (id: string | null) => void;
   toggleSidebar: () => void;
   toggleTheme: () => void;
@@ -61,6 +91,7 @@ export const useAppStore = create<AppState>()(
         [defaultWelcomePageId]: defaultWelcomePage,
       },
       activePageId: defaultWelcomePageId,
+      expandedIds: {},
       sidebarOpen: true,
       theme: 'light',
       aiSettings: {
@@ -97,20 +128,40 @@ export const useAppStore = create<AppState>()(
           initialContent = JSON.stringify(initData);
         }
 
+        const existingSiblings = Object.values(get().pages).filter(
+          (p) => (p.parentId ?? null) === (parentId ?? null)
+        );
+        const nextOrder =
+          existingSiblings.length > 0
+            ? Math.max(...existingSiblings.map((p, idx) => p.order ?? idx)) + 1
+            : 0;
+
+        const now = Date.now();
         const newPage: Page = {
           id,
           title,
           type,
           parentId,
+          order: nextOrder,
           content: initialContent,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
+          createdAt: now,
+          updatedAt: now,
         };
 
-        set((state) => ({
-          pages: { ...state.pages, [id]: newPage },
-          activePageId: id,
-        }));
+        set((state) => {
+          const nextExpanded = { ...state.expandedIds };
+          if (parentId) {
+            nextExpanded[parentId] = true;
+          }
+          if (type === 'folder') {
+            nextExpanded[id] = true;
+          }
+          return {
+            pages: { ...state.pages, [id]: newPage },
+            activePageId: type === 'folder' ? state.activePageId : id,
+            expandedIds: nextExpanded,
+          };
+        });
         
         return id;
       },
@@ -127,9 +178,45 @@ export const useAppStore = create<AppState>()(
       }),
 
       deletePage: (id) => set((state) => {
+        const target = state.pages[id];
+        if (!target) return state;
+
         const newPages = { ...state.pages };
-        
-        // simple recursive delete for children
+        const nextExpanded = { ...state.expandedIds };
+
+        if (target.type === 'folder') {
+          // Safe delete: move direct children to the root level
+          const rootSiblings = sortSiblingPages(
+            Object.values(newPages).filter((p) => !p.parentId && p.id !== id)
+          );
+          let nextRootOrder =
+            rootSiblings.length > 0
+              ? Math.max(...rootSiblings.map((p, idx) => p.order ?? idx)) + 1
+              : 0;
+
+          const directChildren = sortSiblingPages(
+            Object.values(newPages).filter((p) => p.parentId === id)
+          );
+          directChildren.forEach((child) => {
+            newPages[child.id] = {
+              ...child,
+              parentId: null,
+              order: nextRootOrder++,
+              updatedAt: Date.now(),
+            };
+          });
+
+          delete newPages[id];
+          delete nextExpanded[id];
+
+          return {
+            pages: newPages,
+            expandedIds: nextExpanded,
+            activePageId: state.activePageId === id ? null : state.activePageId,
+          };
+        }
+
+        // Recursive delete for regular pages and their nested subpages
         const toDelete = [id];
         let i = 0;
         while (i < toDelete.length) {
@@ -142,13 +229,83 @@ export const useAppStore = create<AppState>()(
           i++;
         }
 
-        toDelete.forEach(dictId => delete newPages[dictId]);
+        toDelete.forEach(dictId => {
+          delete newPages[dictId];
+          delete nextExpanded[dictId];
+        });
 
         return {
           pages: newPages,
-          activePageId: state.activePageId === id ? null : state.activePageId
+          expandedIds: nextExpanded,
+          activePageId:
+            state.activePageId && toDelete.includes(state.activePageId)
+              ? null
+              : state.activePageId,
         };
       }),
+
+      movePage: (pageId, newParentId, targetIndex) => set((state) => {
+        const movingPage = state.pages[pageId];
+        if (!movingPage) return state;
+        if (pageId === newParentId) return state;
+        if (newParentId && !state.pages[newParentId]) return state;
+        if (newParentId && isDescendant(state.pages, pageId, newParentId)) return state;
+
+        const normalizedParentId = newParentId ?? null;
+        const siblings = sortSiblingPages(
+          Object.values(state.pages).filter(
+            (p) => (p.parentId ?? null) === normalizedParentId && p.id !== pageId
+          )
+        );
+
+        const insertAt =
+          targetIndex === undefined
+            ? siblings.length
+            : Math.max(0, Math.min(targetIndex, siblings.length));
+
+        const updatedMovingPage: Page = {
+          ...movingPage,
+          parentId: normalizedParentId,
+          updatedAt: Date.now(),
+        };
+
+        const orderedSiblings = [
+          ...siblings.slice(0, insertAt),
+          updatedMovingPage,
+          ...siblings.slice(insertAt),
+        ];
+
+        const newPages = { ...state.pages };
+        orderedSiblings.forEach((p, idx) => {
+          newPages[p.id] = {
+            ...p,
+            order: idx,
+          };
+        });
+
+        const nextExpanded = normalizedParentId
+          ? { ...state.expandedIds, [normalizedParentId]: true }
+          : state.expandedIds;
+
+        return {
+          pages: newPages,
+          expandedIds: nextExpanded,
+        };
+      }),
+
+      toggleExpanded: (id) => set((state) => ({
+        expandedIds: {
+          ...state.expandedIds,
+          [id]: !state.expandedIds[id],
+        },
+      })),
+
+      setExpanded: (id, isExpanded) => set((state) => ({
+        expandedIds: {
+          ...state.expandedIds,
+          [id]: isExpanded,
+        },
+      })),
 
       setActivePage: (id) => set({ activePageId: id }),
       toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
@@ -199,6 +356,9 @@ export const useAppStore = create<AppState>()(
           } else {
             document.documentElement.classList.remove('dark');
           }
+        }
+        if (!state.expandedIds) {
+          state.expandedIds = {};
         }
         if (!state.pages) return;
         let changed = false;

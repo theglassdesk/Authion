@@ -97,6 +97,25 @@ export function KanbanView({ page }: { page: Page }) {
     });
   };
 
+  const deleteTask = (columnId: string, taskId: string) => {
+    if (!data) return;
+    const { [taskId]: _removed, ...remainingTasks } = data.tasks;
+    const column = data.columns[columnId];
+    const newColumn = {
+      ...column,
+      taskIds: column.taskIds.filter((id) => id !== taskId),
+    };
+
+    saveData({
+      ...data,
+      tasks: remainingTasks,
+      columns: {
+        ...data.columns,
+        [columnId]: newColumn,
+      },
+    });
+  };
+
   const addColumn = () => {
     if(!data) return;
     const newColId = uuidv4();
@@ -182,7 +201,7 @@ export function KanbanView({ page }: { page: Page }) {
                                       {...provided.dragHandleProps}
                                       className={`mb-2 bg-white dark:bg-slate-900 p-3 rounded shadow-sm border border-slate-200 dark:border-slate-600 cursor-grab flex group transition-shadow ${snapshot.isDragging ? 'shadow-md border-indigo-500 ring-1 ring-indigo-500' : 'hover:border-slate-300 dark:hover:border-slate-500'}`}
                                     >
-                                      <GripVertical className="w-4 h-4 text-slate-300 dark:text-slate-500 mr-1 mt-0.5 opacity-0 group-hover:opacity-100 transition-opacity" />
+                                      <GripVertical className="w-4 h-4 shrink-0 text-slate-300 dark:text-slate-500 mr-1 mt-0.5 opacity-0 group-hover:opacity-100 transition-opacity" />
                                       <textarea 
                                         value={task.content}
                                         onChange={(e) => updateTask(task.id, e.target.value)}
@@ -190,6 +209,18 @@ export function KanbanView({ page }: { page: Page }) {
                                         rows={2}
                                         placeholder="Task description..."
                                       />
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          deleteTask(column.id, task.id);
+                                        }}
+                                        className="self-start ml-1 p-1 rounded text-slate-400 hover:text-red-500 hover:bg-slate-100 dark:hover:bg-slate-800 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer shrink-0"
+                                        title="Delete task"
+                                        aria-label="Delete task"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
                                     </div>
                                   )}
                                 </Draggable>

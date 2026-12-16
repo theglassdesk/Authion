@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useAppStore } from '@/lib/store';
-import { Share, Sparkles, Sidebar as SidebarIcon, Sun, Moon, Download } from 'lucide-react';
+import { Share, Sparkles, Sidebar as SidebarIcon, Sun, Moon, Download, ChevronRight, Folder } from 'lucide-react';
 import LZString from 'lz-string';
 import { AISettingsModal } from './modals/AISettingsModal';
 import { htmlToMarkdown, downloadMarkdownFile } from '@/lib/utils';
@@ -10,12 +10,27 @@ import { htmlToMarkdown, downloadMarkdownFile } from '@/lib/utils';
 const ENABLE_EXTERNAL_SHARE = false;
 
 export function TopBar() {
-  const { toggleSidebar, activePageId, pages, aiSettings, theme, toggleTheme } = useAppStore();
+  const { toggleSidebar, activePageId, pages, aiSettings, theme, toggleTheme, setActivePage, setExpanded } = useAppStore();
   const [showShareCopied, setShowShareCopied] = useState(false);
   const [showExportToast, setShowExportToast] = useState(false);
   const [showAiModal, setShowAiModal] = useState(false);
 
   const activePage = activePageId ? pages[activePageId] : null;
+
+  // Build ancestor breadcrumb trail (root -> ... -> parent)
+  const ancestors = React.useMemo(() => {
+    if (!activePage) return [];
+    const trail: typeof activePage[] = [];
+    const visited = new Set<string>([activePage.id]);
+    let currentParentId = activePage.parentId;
+    while (currentParentId && pages[currentParentId] && !visited.has(currentParentId)) {
+      visited.add(currentParentId);
+      const parent = pages[currentParentId];
+      trail.unshift(parent);
+      currentParentId = parent.parentId;
+    }
+    return trail;
+  }, [activePage, pages]);
 
   const handleShare = () => {
     if (!activePage) return;
@@ -53,9 +68,35 @@ export function TopBar() {
           </button>
 
           {activePage && (
-            <div className="flex items-center text-sm font-medium text-slate-700 dark:text-slate-200 space-x-2">
-              <span>{activePage.icon || '📄'}</span>
-              <span>{activePage.title}</span>
+            <div className="flex items-center text-sm font-medium text-slate-700 dark:text-slate-200 space-x-1.5 min-w-0">
+              {ancestors.map((ancestor) => (
+                <React.Fragment key={ancestor.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (ancestor.type === 'folder') {
+                        setExpanded(ancestor.id, true);
+                      } else {
+                        setActivePage(ancestor.id);
+                      }
+                    }}
+                    className="flex items-center space-x-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors truncate max-w-[140px] cursor-pointer"
+                    title={ancestor.title}
+                  >
+                    {ancestor.type === 'folder' ? (
+                      <Folder className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
+                    ) : (
+                      <span className="shrink-0">{ancestor.icon || '📄'}</span>
+                    )}
+                    <span className="truncate">{ancestor.title}</span>
+                  </button>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
+                </React.Fragment>
+              ))}
+              <div className="flex items-center space-x-1.5 truncate">
+                <span>{activePage.icon || '📄'}</span>
+                <span className="truncate">{activePage.title}</span>
+              </div>
             </div>
           )}
         </div>
