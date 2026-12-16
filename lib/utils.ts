@@ -376,4 +376,25 @@ export function parseWorkspaceBackup(rawText: string): WorkspaceBackup {
   };
 }
 
+export const DEFAULT_PAGE_TITLES: Record<ViewType, string> = {
+  folder: 'New Project',
+  document: 'Untitled Document',
+  kanban: 'New Board',
+  grid: 'New Database',
+};
+
+const DEFAULT_PAGE_TITLE_SET = new Set<string>([
+  ...Object.values(DEFAULT_PAGE_TITLES),
+  'Untitled',
+]);
+
+export function getDefaultPageTitle(type: ViewType): string {
+  return DEFAULT_PAGE_TITLES[type] ?? 'Untitled';
+}
+
+export function isDefaultPageTitle(title: string): boolean {
+  return DEFAULT_PAGE_TITLE_SET.has(title.trim());
+}
+
+
 

@@ -5,7 +5,7 @@ import { useAppStore } from '@/lib/store';
 import { Share, Sparkles, Sidebar as SidebarIcon, Sun, Moon, Download, ChevronRight, Folder } from 'lucide-react';
 import LZString from 'lz-string';
 import { AISettingsModal } from './modals/AISettingsModal';
-import { htmlToMarkdown, downloadMarkdownFile } from '@/lib/utils';
+import { htmlToMarkdown, downloadMarkdownFile, getDefaultPageTitle } from '@/lib/utils';
 
 const ENABLE_EXTERNAL_SHARE = false;
 
@@ -81,21 +81,21 @@ export function TopBar() {
                       }
                     }}
                     className="flex items-center space-x-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors truncate max-w-[140px] cursor-pointer"
-                    title={ancestor.title}
+                    title={ancestor.title || getDefaultPageTitle(ancestor.type)}
                   >
                     {ancestor.type === 'folder' ? (
                       <Folder className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
                     ) : (
                       <span className="shrink-0">{ancestor.icon || '📄'}</span>
                     )}
-                    <span className="truncate">{ancestor.title}</span>
+                    <span className="truncate">{ancestor.title || getDefaultPageTitle(ancestor.type)}</span>
                   </button>
                   <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
                 </React.Fragment>
               ))}
               <div className="flex items-center space-x-1.5 truncate">
                 <span>{activePage.icon || '📄'}</span>
-                <span className="truncate">{activePage.title}</span>
+                <span className="truncate">{activePage.title || getDefaultPageTitle(activePage.type)}</span>
               </div>
             </div>
           )}

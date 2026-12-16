@@ -6,6 +6,9 @@ import { Page, KanbanData, KanbanColumn, KanbanTask } from '@/lib/types';
 import { DragDropContext, Droppable, Draggable, DropResult } from '@hello-pangea/dnd';
 import { v4 as uuidv4 } from 'uuid';
 import { Plus, GripVertical, Trash2 } from 'lucide-react';
+import { getDefaultPageTitle, isDefaultPageTitle } from '@/lib/utils';
+
+const DEFAULT_TASK_CONTENT = 'New Task';
 
 export function KanbanView({ page }: { page: Page }) {
   const { updatePage } = useAppStore();
@@ -74,7 +77,7 @@ export function KanbanView({ page }: { page: Page }) {
   const addTask = (columnId: string) => {
     if (!data) return;
     const newTaskId = uuidv4();
-    const newTask: KanbanTask = { id: newTaskId, content: 'New Task' };
+    const newTask: KanbanTask = { id: newTaskId, content: '' };
     
     const column = data.columns[columnId];
     const newColumn = { ...column, taskIds: [...column.taskIds, newTaskId] };
@@ -139,7 +142,17 @@ export function KanbanView({ page }: { page: Page }) {
         type="text" 
         value={page.title}
         onChange={(e) => updatePageTitle(e.target.value)}
-        className="text-4xl font-bold bg-transparent text-slate-900 dark:text-slate-100 outline-none placeholder-slate-300 dark:placeholder-slate-700 w-full mb-8 shrink-0"
+        onFocus={() => {
+          if (isDefaultPageTitle(page.title)) {
+            updatePageTitle('');
+          }
+        }}
+        onBlur={() => {
+          if (!page.title.trim()) {
+            updatePageTitle(getDefaultPageTitle(page.type));
+          }
+        }}
+        className="text-4xl font-bold bg-transparent text-slate-900 dark:text-slate-100 outline-none placeholder-slate-300 dark:placeholder-slate-700 focus:placeholder-transparent w-full mb-8 shrink-0"
         placeholder="Board Title"
       />
 
@@ -199,16 +212,31 @@ export function KanbanView({ page }: { page: Page }) {
                                       ref={provided.innerRef}
                                       {...provided.draggableProps}
                                       {...provided.dragHandleProps}
-                                      className={`mb-2 bg-white dark:bg-slate-900 p-3 rounded shadow-sm border border-slate-200 dark:border-slate-600 cursor-grab flex group transition-shadow ${snapshot.isDragging ? 'shadow-md border-indigo-500 ring-1 ring-indigo-500' : 'hover:border-slate-300 dark:hover:border-slate-500'}`}
+                                      className={`mb-2 bg-white dark:bg-slate-900 p-3 rounded shadow-sm border border-slate-200 dark:border-slate-600 cursor-grab flex items-start group transition-shadow ${snapshot.isDragging ? 'shadow-md border-indigo-500 ring-1 ring-indigo-500' : 'hover:border-slate-300 dark:hover:border-slate-500'}`}
                                     >
                                       <GripVertical className="w-4 h-4 shrink-0 text-slate-300 dark:text-slate-500 mr-1 mt-0.5 opacity-0 group-hover:opacity-100 transition-opacity" />
-                                      <textarea 
-                                        value={task.content}
-                                        onChange={(e) => updateTask(task.id, e.target.value)}
-                                        className="w-full resize-none outline-none text-sm bg-transparent text-slate-700 dark:text-slate-300"
-                                        rows={2}
-                                        placeholder="Task description..."
-                                      />
+                                      <div
+                                        className="growable-textarea flex-1 min-w-0 self-start text-sm"
+                                        data-replicated-value={task.content || DEFAULT_TASK_CONTENT}
+                                      >
+                                        <textarea 
+                                          value={task.content}
+                                          onChange={(e) => updateTask(task.id, e.target.value)}
+                                          onFocus={() => {
+                                            if (task.content.trim() === DEFAULT_TASK_CONTENT) {
+                                              updateTask(task.id, '');
+                                            }
+                                          }}
+                                          onBlur={() => {
+                                            if (task.content && !task.content.trim()) {
+                                              updateTask(task.id, '');
+                                            }
+                                          }}
+                                          className="block w-full resize-none outline-none bg-transparent text-slate-700 dark:text-slate-300 placeholder-slate-400 dark:placeholder-slate-500 focus:placeholder-transparent"
+                                          rows={1}
+                                          placeholder={DEFAULT_TASK_CONTENT}
+                                        />
+                                      </div>
                                       <button
                                         type="button"
                                         onClick={(e) => {

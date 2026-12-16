@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/lib/store';
 import { Page } from '@/lib/types';
-import { ensureHtmlContent, htmlToMarkdown, downloadMarkdownFile } from '@/lib/utils';
+import { ensureHtmlContent, htmlToMarkdown, downloadMarkdownFile, getDefaultPageTitle, isDefaultPageTitle } from '@/lib/utils';
 
 interface SlashCommandItem {
   id: string;
@@ -403,7 +403,17 @@ export function DocumentView({ page }: { page: Page }) {
           type="text" 
           value={page.title}
           onChange={(e) => updatePage(page.id, { title: e.target.value })}
-          className="text-3xl md:text-4xl font-bold bg-transparent text-slate-900 dark:text-slate-100 outline-none placeholder-slate-300 dark:placeholder-slate-700 w-full tracking-tight"
+          onFocus={() => {
+            if (isDefaultPageTitle(page.title)) {
+              updatePage(page.id, { title: '' });
+            }
+          }}
+          onBlur={() => {
+            if (!page.title.trim()) {
+              updatePage(page.id, { title: getDefaultPageTitle(page.type) });
+            }
+          }}
+          className="text-3xl md:text-4xl font-bold bg-transparent text-slate-900 dark:text-slate-100 outline-none placeholder-slate-300 dark:placeholder-slate-700 focus:placeholder-transparent w-full tracking-tight"
           placeholder="Untitled page..."
         />
         <div className="flex items-center space-x-2 shrink-0 ml-4">

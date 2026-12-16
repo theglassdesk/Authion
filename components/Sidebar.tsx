@@ -22,7 +22,7 @@ import {
   X
 } from 'lucide-react';
 import { Page, ViewType, WorkspaceBackup } from '@/lib/types';
-import { cn, downloadWorkspaceBackup, parseWorkspaceBackup } from '@/lib/utils';
+import { cn, downloadWorkspaceBackup, parseWorkspaceBackup, DEFAULT_PAGE_TITLES, getDefaultPageTitle, isDefaultPageTitle } from '@/lib/utils';
 import { TemplatesModal } from './modals/TemplatesModal';
 
 type DropTarget =
@@ -129,17 +129,11 @@ export function Sidebar() {
   };
 
   const handleCreatePage = (type: ViewType, parentId: string | null = null) => {
-    const defaultTitles: Record<ViewType, string> = {
-      folder: 'New Project',
-      document: 'Untitled Document',
-      kanban: 'New Board',
-      grid: 'New Database',
-    };
-    const newId = createPage(defaultTitles[type], type, parentId);
+    const newId = createPage(DEFAULT_PAGE_TITLES[type], type, parentId);
     setAddMenuPageId(null);
     if (type === 'folder') {
       setEditingId(newId);
-      setEditingTitle(defaultTitles.folder);
+      setEditingTitle('');
     }
   };
 
@@ -147,7 +141,7 @@ export function Sidebar() {
     e?.stopPropagation();
     setAddMenuPageId(null);
     setEditingId(page.id);
-    setEditingTitle(page.title);
+    setEditingTitle(isDefaultPageTitle(page.title) ? '' : page.title);
   };
 
   const commitRename = () => {
@@ -444,10 +438,11 @@ export function Sidebar() {
                   }
                 }}
                 onClick={(e) => e.stopPropagation()}
-                className="flex-1 min-w-0 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm px-1.5 py-0.5 rounded border border-indigo-500 focus:outline-none"
+                placeholder={getDefaultPageTitle(page.type)}
+                className="flex-1 min-w-0 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm px-1.5 py-0.5 rounded border border-indigo-500 placeholder-slate-400 dark:placeholder-slate-500 focus:placeholder-transparent focus:outline-none"
               />
             ) : (
-              <span className="truncate">{page.title}</span>
+              <span className="truncate">{page.title || getDefaultPageTitle(page.type)}</span>
             )}
           </div>
 

@@ -5,6 +5,7 @@ import { useAppStore } from '@/lib/store';
 import { Page, GridData, GridColumn, GridRow } from '@/lib/types';
 import { v4 as uuidv4 } from 'uuid';
 import { Plus, MoreHorizontal } from 'lucide-react';
+import { getDefaultPageTitle, isDefaultPageTitle } from '@/lib/utils';
 
 export function GridView({ page }: { page: Page }) {
   const { updatePage } = useAppStore();
@@ -56,7 +57,17 @@ export function GridView({ page }: { page: Page }) {
         type="text" 
         value={page.title}
         onChange={(e) => updatePageTitle(e.target.value)}
-        className="text-4xl font-bold bg-transparent text-slate-900 dark:text-slate-100 outline-none placeholder-slate-300 dark:placeholder-slate-700 w-full mb-8 shrink-0"
+        onFocus={() => {
+          if (isDefaultPageTitle(page.title)) {
+            updatePageTitle('');
+          }
+        }}
+        onBlur={() => {
+          if (!page.title.trim()) {
+            updatePageTitle(getDefaultPageTitle(page.type));
+          }
+        }}
+        className="text-4xl font-bold bg-transparent text-slate-900 dark:text-slate-100 outline-none placeholder-slate-300 dark:placeholder-slate-700 focus:placeholder-transparent w-full mb-8 shrink-0"
         placeholder="Database Title"
       />
 
