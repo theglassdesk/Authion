@@ -326,23 +326,23 @@ export function DocumentView({ page }: { page: Page }) {
       let generatedText = "";
 
       if (aiSettings.provider === 'Local') {
-        // Direct local LLM fetch (e.g. Ollama) from client browser for privacy
-        const endpoint = aiSettings.localEndpoint || 'http://localhost:11434';
-        const res = await fetch(`${endpoint}/api/generate`, {
+        // Route through local Next.js API to avoid CORS and support both Ollama and LM Studio
+        const response = await fetch('/api/ai', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            prompt: `You are an expert writing assistant for "${page.title}".\n\nCurrent Document Content:\n${textContext}\n\nUser Instruction:\n${promptToSend}\n\nRespond with clean, professional prose or formatted markdown that can be directly added to the document. Do not include markdown code block backticks around the whole answer.`,
             model: aiSettings.model || 'llama3',
-            prompt: `You are an expert writing assistant for "${page.title}". Context:\n${textContext}\n\nTask: ${promptToSend}`,
-            stream: false,
+            provider: 'Local',
+            localEndpoint: aiSettings.localEndpoint || 'http://localhost:11434',
           }),
         });
 
-        if (!res.ok) {
-          throw new Error(`Local model error at ${endpoint}. Make sure Ollama or LM Studio is running.`);
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || 'Local model request failed. Make sure Ollama or LM Studio is running.');
         }
-        const data = await res.json();
-        generatedText = data.response || data.text || '';
+        generatedText = data.text || '';
       } else {
         // Server proxy for Gemini, OpenAI, or OpenRouter
         const response = await fetch('/api/ai', {

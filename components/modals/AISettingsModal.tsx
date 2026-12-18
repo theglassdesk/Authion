@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAppStore } from '@/lib/store';
 import { AIProvider } from '@/lib/types';
-import { X, Sparkles, Key, Server, Cpu, CheckCircle2, AlertCircle, ShieldCheck } from 'lucide-react';
+import { X, Sparkles, Key, Server, Cpu, CheckCircle2, AlertCircle, ShieldCheck, RefreshCw } from 'lucide-react';
 
 interface AISettingsModalProps {
   onClose: () => void;
@@ -17,6 +17,7 @@ export function AISettingsModal({ onClose }: { onClose: () => void }) {
   const [localEndpoint, setLocalEndpoint] = useState(aiSettings.localEndpoint || 'http://localhost:11434');
   const [testStatus, setTestStatus] = useState<{ loading: boolean; success?: boolean; message?: string }>({ loading: false });
   const [envConfigured, setEnvConfigured] = useState<Partial<Record<AIProvider, boolean>>>({});
+  const [isRefreshingLocal, setIsRefreshingLocal] = useState(false);
 
   useEffect(() => {
     fetch('/api/ai')
@@ -37,6 +38,15 @@ export function AISettingsModal({ onClose }: { onClose: () => void }) {
       return [];
     }
   });
+  const [localModels, setLocalModels] = useState<{ id: string; name?: string }[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const cached = localStorage.getItem('authion_local_models');
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const providerModels: Record<AIProvider, string[]> = {
     Google: ['gemini-2.5-flash', 'gemini-2.5-pro'],
@@ -45,13 +55,95 @@ export function AISettingsModal({ onClose }: { onClose: () => void }) {
       openRouterModels.length > 0
         ? openRouterModels.map((m) => m.id)
         : ['anthropic/claude-sonnet-4', 'openai/gpt-4o', 'google/gemini-2.5-flash', 'deepseek/deepseek-r1'],
-    Local: ['llama3', 'mistral', 'qwen2.5', 'phi3', 'custom'],
+    Local:
+      localModels.length > 0
+        ? localModels.map((m) => m.id)
+        : ['llama3', 'mistral', 'qwen2.5', 'phi3'],
   };
+
+  const refreshLocalModels = useCallback(
+    async (endpointOverride?: string, silent = false) => {
+      const targetEndpoint = endpointOverride ?? localEndpoint;
+      setIsRefreshingLocal(true);
+      if (!silent) {
+        setTestStatus({ loading: true });
+      }
+      try {
+        const res = await fetch('/api/ai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'listModels',
+            provider: 'Local',
+            localEndpoint: targetEndpoint,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.models)) {
+          setLocalModels(data.models);
+          try {
+            localStorage.setItem('authion_local_models', JSON.stringify(data.models));
+          } catch {
+            // Ignore storage quota errors
+          }
+          if (data.models.length > 0) {
+            setModel((currentModel) =>
+              data.models.some((m: { id: string }) => m.id === currentModel)
+                ? currentModel
+                : data.models[0].id
+            );
+          }
+          if (!silent) {
+            const backendName = data.backend || 'local LLM server';
+            const count = data.models.length;
+            setTestStatus({
+              loading: false,
+              success: true,
+              message:
+                count > 0
+                  ? `Connected to ${backendName}! Loaded ${count} installed ${count === 1 ? 'model' : 'models'}.`
+                  : `Connected to ${backendName}, but no models were found. Load or pull a model first.`,
+            });
+          }
+        } else if (!silent) {
+          setTestStatus({
+            loading: false,
+            success: false,
+            message: data.error || `Could not reach ${targetEndpoint}.`,
+          });
+        }
+      } catch (err: any) {
+        if (!silent) {
+          setTestStatus({
+            loading: false,
+            success: false,
+            message: err.message || `Could not reach ${targetEndpoint}.`,
+          });
+        }
+      } finally {
+        setIsRefreshingLocal(false);
+      }
+    },
+    [localEndpoint]
+  );
+
+  // Auto-discover local models when opening the modal with Local selected
+  useEffect(() => {
+    if (provider === 'Local') {
+      refreshLocalModels(localEndpoint, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [provider]);
 
   const handleProviderChange = (newProvider: AIProvider) => {
     setProvider(newProvider);
     setModel(providerModels[newProvider][0]);
     setTestStatus({ loading: false });
+  };
+
+  const handleSelectLocalPreset = (presetUrl: string) => {
+    setLocalEndpoint(presetUrl);
+    refreshLocalModels(presetUrl, false);
   };
 
   const handleSave = () => {
@@ -65,16 +157,14 @@ export function AISettingsModal({ onClose }: { onClose: () => void }) {
   };
 
   const handleTestConnection = async () => {
+    if (provider === 'Local') {
+      await refreshLocalModels(localEndpoint, false);
+      return;
+    }
+
     setTestStatus({ loading: true });
     try {
-      if (provider === 'Local') {
-        const res = await fetch(`${localEndpoint}/api/tags`, { method: 'GET' });
-        if (res.ok) {
-          setTestStatus({ loading: false, success: true, message: 'Connected to local LLM server!' });
-        } else {
-          setTestStatus({ loading: false, success: false, message: `Could not reach ${localEndpoint}. Is Ollama running with OLLAMA_ORIGINS=*?` });
-        }
-      } else if (provider === 'OpenRouter') {
+      if (provider === 'OpenRouter') {
         const res = await fetch('/api/ai', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -194,15 +284,34 @@ export function AISettingsModal({ onClose }: { onClose: () => void }) {
 
           {/* Model Selection */}
           <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              Model Name / Identifier
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Model Name / Identifier
+              </label>
+              {provider === 'Local' && (
+                <button
+                  type="button"
+                  onClick={() => refreshLocalModels(localEndpoint, false)}
+                  disabled={isRefreshingLocal}
+                  className="inline-flex items-center space-x-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 disabled:opacity-50 cursor-pointer"
+                  title="Fetch installed models from Ollama or LM Studio"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isRefreshingLocal ? 'animate-spin' : ''}`} />
+                  <span>{isRefreshingLocal ? 'Refreshing...' : 'Refresh Models'}</span>
+                </button>
+              )}
+            </div>
             <div className="flex space-x-2">
               <select
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
+                value={providerModels[provider].includes(model) ? model : ''}
+                onChange={(e) => {
+                  if (e.target.value) setModel(e.target.value);
+                }}
                 className="flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg outline-none focus:border-indigo-500 text-slate-800 dark:text-slate-200"
               >
+                {!providerModels[provider].includes(model) && model && (
+                  <option value="">{model} (custom)</option>
+                )}
                 {providerModels[provider].map((m) => (
                   <option key={m} value={m}>{m}</option>
                 ))}
@@ -220,9 +329,35 @@ export function AISettingsModal({ onClose }: { onClose: () => void }) {
           {/* API Key or Endpoint */}
           {provider === 'Local' ? (
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Local Endpoint URL
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Local Endpoint URL
+                </label>
+                <div className="flex items-center space-x-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectLocalPreset('http://localhost:11434')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                      localEndpoint.includes('11434')
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:text-slate-400'
+                    }`}
+                  >
+                    Ollama (11434)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectLocalPreset('http://localhost:1234')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                      localEndpoint.includes('1234')
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-700 dark:text-slate-400'
+                    }`}
+                  >
+                    LM Studio (1234)
+                  </button>
+                </div>
+              </div>
               <input
                 type="text"
                 value={localEndpoint}
@@ -230,7 +365,7 @@ export function AISettingsModal({ onClose }: { onClose: () => void }) {
                 placeholder="http://localhost:11434"
                 className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg outline-none focus:border-indigo-500 font-mono text-slate-800 dark:text-slate-200"
               />
-              <p className="text-[11px] text-slate-400 mt-1">Default Ollama port is 11434; LM Studio is typically 1234.</p>
+              <p className="text-[11px] text-slate-400 mt-1">Default Ollama port is 11434; LM Studio is typically 1234. Click Refresh Models after switching.</p>
             </div>
           ) : (
             <div>

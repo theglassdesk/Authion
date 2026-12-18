@@ -1,6 +1,81 @@
 import { GoogleGenAI } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
 
+function normalizeLocalEndpoint(raw?: string): string {
+  const trimmed = (raw || 'http://localhost:11434').trim().replace(/\/+$/, '');
+  const withoutSuffix = trimmed.replace(/\/(v1|api)$/i, '');
+  let parsed: URL;
+  try {
+    parsed = new URL(withoutSuffix);
+  } catch {
+    throw new Error(`Invalid local endpoint URL: "${raw}"`);
+  }
+  const allowedHosts = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0']);
+  if (!['http:', 'https:'].includes(parsed.protocol) || !allowedHosts.has(parsed.hostname)) {
+    throw new Error('Local endpoint must be a localhost URL (e.g. http://localhost:11434 or http://localhost:1234).');
+  }
+  return parsed.origin;
+}
+
+async function fetchLocalModels(baseUrl: string): Promise<{ models: { id: string; name: string }[]; backend: string }> {
+  const preferOpenAICompat = baseUrl.includes(':1234');
+
+  const tryOllamaTags = async () => {
+    const res = await fetch(`${baseUrl}/api/tags`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!Array.isArray(data?.models)) return null;
+    const models = data.models
+      .map((m: { name?: string; model?: string }) => {
+        const id = m.name || m.model || '';
+        return id ? { id, name: id } : null;
+      })
+      .filter((m: { id: string; name: string } | null): m is { id: string; name: string } => m !== null);
+    return { models, backend: 'Ollama' };
+  };
+
+  const tryOpenAIModels = async () => {
+    const res = await fetch(`${baseUrl}/v1/models`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!Array.isArray(data?.data)) return null;
+    const models = data.data
+      .map((m: { id?: string; name?: string }) => {
+        const id = m.id || '';
+        return id ? { id, name: m.name || id } : null;
+      })
+      .filter((m: { id: string; name: string } | null): m is { id: string; name: string } => m !== null);
+    return { models, backend: baseUrl.includes(':1234') ? 'LM Studio' : 'OpenAI-compatible server' };
+  };
+
+  const attempts = preferOpenAICompat
+    ? [tryOpenAIModels, tryOllamaTags]
+    : [tryOllamaTags, tryOpenAIModels];
+
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    try {
+      const result = await attempt();
+      if (result) return result;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  const hint = baseUrl.includes(':1234')
+    ? 'Make sure LM Studio Local Server is started on port 1234.'
+    : 'Make sure Ollama (port 11434) or LM Studio (port 1234) is running.';
+  throw new Error(
+    `Could not connect to ${baseUrl}. ${hint}${lastError instanceof Error && lastError.name === 'TimeoutError' ? ' (Request timed out)' : ''}`
+  );
+}
+
 export async function GET() {
   return NextResponse.json({
     configuredProviders: {
@@ -13,7 +88,58 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const { action, prompt, model, provider, messages, apiKey: clientApiKey } = await req.json();
+    const { action, prompt, model, provider, messages, apiKey: clientApiKey, localEndpoint } = await req.json();
+
+    // Handle Local LLM (Ollama & LM Studio) via server-side localhost fetch to avoid browser CORS issues
+    if (provider === 'Local') {
+      const baseUrl = normalizeLocalEndpoint(localEndpoint);
+
+      if (action === 'listModels') {
+        const { models, backend } = await fetchLocalModels(baseUrl);
+        return NextResponse.json({ models, backend });
+      }
+
+      // Try OpenAI-compatible /v1/chat/completions first (supported by both Ollama and LM Studio)
+      const chatMessages = messages || [{ role: 'user', content: prompt }];
+      const chatRes = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: model || 'llama3',
+          messages: chatMessages,
+          stream: false,
+        }),
+      }).catch(() => null);
+
+      if (chatRes && chatRes.ok) {
+        const chatData = await chatRes.json();
+        const text = chatData?.choices?.[0]?.message?.content;
+        if (typeof text === 'string') {
+          return NextResponse.json({ text });
+        }
+      }
+
+      // Fallback to Ollama's native /api/generate endpoint
+      const ollamaRes = await fetch(`${baseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: model || 'llama3',
+          prompt,
+          stream: false,
+        }),
+      }).catch(() => null);
+
+      if (ollamaRes && ollamaRes.ok) {
+        const ollamaData = await ollamaRes.json();
+        return NextResponse.json({ text: ollamaData.response || ollamaData.text || '' });
+      }
+
+      const errText = chatRes ? await chatRes.text().catch(() => '') : '';
+      throw new Error(
+        `Local model request failed at ${baseUrl}. Make sure Ollama or LM Studio is running and model "${model}" is loaded.${errText ? ` (${errText.slice(0, 120)})` : ''}`
+      );
+    }
 
     // Determine the actual API key to use
     let apiKey = clientApiKey;
@@ -25,21 +151,12 @@ export async function POST(req: NextRequest) {
     } else if (provider === 'OpenRouter') {
       apiKey = clientApiKey || process.env.OPENROUTER_API_KEY;
       baseURL = 'https://openrouter.ai/api/v1';
-    } else if (provider === 'Local') {
-      // For local LLMs running on the client's machine (e.g. Ollama),
-      // we usually fetch directly from the client side because server
-      // is running in a sandbox. But if we need a proxy for standard completion APIs:
-      // Return error instructing client to fetch directly
-      return NextResponse.json(
-        { error: 'Requests to local LLMs should be made directly from the client browser.' },
-        { status: 400 }
-      );
     } else {
       // Default to Gemini
       apiKey = clientApiKey || process.env.GEMINI_API_KEY;
     }
 
-    if (!apiKey && provider !== 'Local') {
+    if (!apiKey) {
       return NextResponse.json({ error: `API Key for ${provider || 'Google'} is missing.` }, { status: 401 });
     }
 
